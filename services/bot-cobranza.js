@@ -216,12 +216,30 @@ function responder({ texto, esArchivo, tipoMensaje, cliente, conv }) {
     };
   }
 
+  // ── Confirmación de número equivocado (paso anterior) ──
+  if (paso === "confirmar_equivocado") {
+    if (/^(si|s|claro|correcto|asi es|exacto|confirmo)\b/.test(t)) {
+      return { texto: CFG.despedidaEquivocado, excluir: "equivocado", etiqueta: "equivocado", paso: null };
+    }
+    if (/^(no|nop)\b/.test(t)) {
+      return { texto: menu(saludo), paso: null };
+    }
+  }
+
   // ── Pedir salir / número equivocado (tienen prioridad) ──
-  if (tiene(t, ["salir", "stop", "no me escriban", "no me escribas", "no quiero mensajes", "dejen de escribir", "baja"])) {
+  // "salir", "stop" y "baja" solo cuentan si son TODO el mensaje
+  // (así "voy a salir a pagar" o "me bajaron el sueldo" no excluyen al cliente).
+  if (["salir", "stop", "baja", "darme de baja", "dar de baja"].includes(t) ||
+      tiene(t, ["no me escriban", "no me escribas", "no quiero mensajes", "no quiero recibir mensajes", "dejen de escribir", "dejen de escribirme", "no me vuelvan a escribir"])) {
     return { texto: CFG.despedidaSalir, excluir: "salir", etiqueta: "no contactar", paso: null };
   }
-  if (t === "6" || tiene(t, ["no soy", "numero equivocado", "equivocado", "equivocada", "no conozco", "no es mi", "se equivoco"])) {
-    return { texto: CFG.despedidaEquivocado, excluir: "equivocado", etiqueta: "equivocado", paso: null };
+  // Número equivocado: se pide confirmación antes de excluir al cliente
+  if (t === "6" || ["equivocado", "equivocada", "numero equivocado"].includes(t) ||
+      tiene(t, ["numero equivocado", "se equivoco de numero", "se equivocaron de numero", "no es mi numero", "no es mi celular", "no soy el cliente", "no soy la cliente", "no soy la persona", "no conozco a", "no conozco esa persona", "no conozco a esa persona"])) {
+    return {
+      texto: `¿Confirma que este número NO pertenece a${nombre ? " " + nombre : "l cliente"}? Responda SÍ para no volver a escribirle, o NO para ver el menú.`,
+      paso: "confirmar_equivocado"
+    };
   }
 
   // ── Solicitud de refinanciación ──
