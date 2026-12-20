@@ -40,7 +40,11 @@ async function guardarMensaje({ telefono, nombre, texto, direccion, origen, medi
 app.use(cors());
 
 // Aumentamos el límite de JSON porque los Excel en base64 pueden pesar varios MB
-app.use(express.json({ limit: "25mb" }));
+// (verify guarda el cuerpo original para comprobar la firma de Meta en /webhook)
+app.use(express.json({
+  limit: "25mb",
+  verify: (req, res, buf) => { if (req.originalUrl.startsWith("/webhook")) req.rawBody = buf; }
+}));
 
 app.use((req, res, next) => { console.log('LLEGA:', req.method, req.path); next(); });
 
@@ -238,7 +242,31 @@ async function enviarYGuardar(telefono, nombre, texto, origen) {
   return true;
 }
 
+// ── Firma de Meta ──────────────────────────────────────────
+// Meta firma cada aviso con la "Clave secreta de la app" (variable
+// META_APP_SECRET en Render). Si la firma no coincide, el aviso no
+// viene de Meta y se rechaza. Sin META_APP_SECRET se acepta todo como
+// antes (con un aviso en el log) para no cortar el servicio.
+function firmaMetaValida(req) {
+  const secreto = process.env.META_APP_SECRET;
+  if (!secreto) {
+    console.warn("⚠️ META_APP_SECRET no está configurada: el webhook no verifica la firma de Meta");
+    return true;
+  }
+  const firma = req.get("x-hub-signature-256") || "";
+  if (!firma.startsWith("sha256=") || !req.rawBody) return false;
+  const esperada = "sha256=" + crypto.createHmac("sha256", secreto).update(req.rawBody).digest("hex");
+  const a = Buffer.from(firma);
+  const b = Buffer.from(esperada);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 app.post("/webhook", async (req, res) => {
+  if (!firmaMetaValida(req)) {
+    console.warn("🚫 Webhook rechazado: firma de Meta inválida o ausente");
+    return res.sendStatus(401);
+  }
+
   // Respondemos a Meta de inmediato; el trabajo sigue en segundo plano
   res.sendStatus(200);
 
