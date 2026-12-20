@@ -223,29 +223,33 @@ exports.startCampaign = async (req, res) => {
 // ── BUCLE DE ENVÍO (desde un índice, para poder continuar) ─
 function ejecutarEnvio(cfg, clients, desde) {
   const { template, useTemplate, templateName, templateLang, delay = 10000, templateVars, headerType, headerUrl, buttonParam } = cfg;
+    // Cada envío trabaja con SU campaña: si se detiene y se arranca otra,
+    // este bucle se corta y no sigue enviando ni guarda sobre la nueva.
+    const job = activeJob;
+    const esActual = () => activeJob === job;
     (async () => {
       for (let i = desde; i < clients.length; i++) {
         // Control de pausa
-        while (activeJob.paused && activeJob.running) {
+        while (job.paused && job.running) {
           await wa.sleep(1000);
         }
-        if (!activeJob.running) break;
+        if (!job.running || !esActual()) break;
 
         const c = clients[i];
-        activeJob.current = c.nombre;
+        job.current = c.nombre;
 
         // No escribir a quien pidió no recibir mensajes o dijo "número equivocado"
         try {
           const ex = await db.collection('cobranza_clientes').doc(String(c.numero)).get();
           if (ex.exists && ex.data().excluido) {
-            activeJob.skipped++;
-            activeJob.log.push({
+            job.skipped++;
+            job.log.push({
               id: c.id, nombre: c.nombre, numero: c.numero, deuda: c.deuda, dias: c.dias,
               status: 'omitido',
               error: ex.data().motivoExclusion === 'equivocado' ? 'Omitido: número equivocado' : 'Omitido: pidió no recibir mensajes',
               ts: new Date().toLocaleTimeString('es-EC'),
             });
-            await guardarCampana({ siguiente: i + 1 });
+            if (esActual()) await guardarCampana({ siguiente: i + 1 });
             continue;
           }
         } catch (e) { /* si falla la consulta, se envía normal */ }
@@ -284,7 +288,7 @@ function ejecutarEnvio(cfg, clients, desde) {
             result = await wa.sendTextMessage(c.numero, mensaje);
           }
 
-          activeJob.sent++;
+          job.sent++;
 
           // Guardar los datos que recibió el cliente (los usa el bot de cobranza para "consultar saldo")
           try {
@@ -296,12 +300,12 @@ function ejecutarEnvio(cfg, clients, desde) {
               cobrador: c.cobrador || '', tienda: c.tienda || '',
               ...datosFicha(c),
               mes: c.mes ? String(c.mes).toLowerCase().trim() : (mesVar ? mesVar.slice(1, -1).toLowerCase().trim() : null),
-              campana: activeJob.campaignName, campanaId: activeJob.id,
+              campana: job.campaignName, campanaId: job.id,
               plantilla: useTemplate ? templateName : null,
               fecha: new Date().toISOString()
             }), { merge: true });
           } catch (e) { console.error('No se pudo guardar cobranza_clientes:', e.message); }
-          activeJob.log.push({
+          job.log.push({
             id:      c.id,
             nombre:  c.nombre,
             numero:  c.numero,
@@ -311,12 +315,12 @@ function ejecutarEnvio(cfg, clients, desde) {
             msgId:   result?.messages?.[0]?.id || '',
             ts:      new Date().toLocaleTimeString('es-EC'),
           });
-          console.log(`✅ [${activeJob.sent}/${activeJob.total}] ${c.nombre} (${c.numero})`);
+          console.log(`✅ [${job.sent}/${job.total}] ${c.nombre} (${c.numero})`);
 
         } catch (err) {
-          activeJob.failed++;
+          job.failed++;
           const errMsg = err.response?.data?.error?.message || err.message;
-          activeJob.log.push({
+          job.log.push({
             id:     c.id,
             nombre: c.nombre,
             numero: c.numero,
@@ -326,23 +330,23 @@ function ejecutarEnvio(cfg, clients, desde) {
             error:  errMsg,
             ts:     new Date().toLocaleTimeString('es-EC'),
           });
-          console.error(`❌ [${i+1}/${activeJob.total}] ${c.nombre}: ${errMsg}`);
+          console.error(`❌ [${i+1}/${job.total}] ${c.nombre}: ${errMsg}`);
         }
 
         // Guardar avance: si Render se reinicia, se continúa desde el siguiente cliente
-        await guardarCampana({ siguiente: i + 1 });
+        if (esActual()) await guardarCampana({ siguiente: i + 1 });
 
         // Delay entre mensajes (saltar en el último)
-        if (i < clients.length - 1 && activeJob.running) {
+        if (i < clients.length - 1 && job.running && esActual()) {
           await wa.sleep(delay);
         }
       }
 
-      activeJob.running    = false;
-      activeJob.finishedAt = new Date().toISOString();
-      activeJob.current    = '';
-      await guardarCampana();
-      console.log(`\n🎉 Campaña finalizada. Enviados: ${activeJob.sent} | Fallidos: ${activeJob.failed}`);
+      job.running    = false;
+      job.finishedAt = new Date().toISOString();
+      job.current    = '';
+      if (esActual()) await guardarCampana();
+      console.log(`\n🎉 Campaña finalizada. Enviados: ${job.sent} | Fallidos: ${job.failed}`);
     })();
 }
 
